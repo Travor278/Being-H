@@ -560,6 +560,12 @@ class BeingHPolicy(BasePolicy):
         # ===== 1. Extract RTC Parameters (sent by client) =====
         prev_chunk = observations.pop('prev_chunk', None)
         inference_delay = observations.pop('inference_delay', 0)
+        debug_seed = observations.pop('_debug_seed', None)
+        debug_num_samples = int(observations.pop('_debug_num_samples', 1))
+        debug_num_samples = max(1, debug_num_samples)
+        debug_init_noise_scale = observations.pop('_debug_init_noise_scale', None)
+        debug_init_mode = observations.pop('_debug_init_mode', None)
+        debug_return_unified = bool(observations.pop('_debug_return_unified', False))
 
         # Prepare prev_chunk if RTC enabled
         if self.enable_rtc and prev_chunk is not None:
@@ -601,10 +607,27 @@ class BeingHPolicy(BasePolicy):
         if self.enable_rtc and prev_chunk is not None and inference_delay > 0:
             packed_inputs['prev_chunk'] = prev_chunk
             packed_inputs['inference_delay'] = inference_delay
+        if debug_init_noise_scale is not None:
+            packed_inputs['_debug_init_noise_scale'] = float(debug_init_noise_scale)
+        if debug_init_mode is not None:
+            packed_inputs['_debug_init_mode'] = str(debug_init_mode)
 
         # ===== 5. Generate Action Chunk =====
-        model_pred = self.model.get_action(**packed_inputs)
-        action_pred = model_pred["action_pred"]
+        # Optional diagnostic path. Normal clients do not send these hidden
+        # fields, so the default behavior stays one stochastic model sample.
+        action_preds = []
+        cuda_devices = [self.device.index] if self.device.type == "cuda" and self.device.index is not None else None
+        for sample_idx in range(debug_num_samples):
+            if debug_seed is not None:
+                with torch.random.fork_rng(devices=cuda_devices):
+                    torch.manual_seed(int(debug_seed) + sample_idx)
+                    if self.device.type == "cuda":
+                        torch.cuda.manual_seed_all(int(debug_seed) + sample_idx)
+                    model_pred = self.model.get_action(**packed_inputs)
+            else:
+                model_pred = self.model.get_action(**packed_inputs)
+            action_preds.append(model_pred["action_pred"])
+        action_pred = torch.stack(action_preds, dim=0).mean(dim=0) if len(action_preds) > 1 else action_preds[0]
 
         # Reshape to 3D for processing, from (B * chunk_length, action_dim) to (1, chunk_length, action_dim)
         action_chunk = action_pred.reshape(1, self.action_chunk_length, -1)  # (1, chunk_length, action_dim)
@@ -631,6 +654,8 @@ class BeingHPolicy(BasePolicy):
                 result['action_unified'] = action_pred_cpu.squeeze(0).tolist()  # (chunk_length, action_dim)
             else:
                 result['action_unified'] = action_pred_cpu.tolist()  # (batch, chunk_length, action_dim)
+        elif debug_return_unified:
+            result['action_unified_debug'] = action_pred_cpu.squeeze(0).tolist() if not is_batch else action_pred_cpu.tolist()
 
         return result
 
@@ -708,18 +733,19 @@ class BeingHPolicy(BasePolicy):
         packed_text_indexes.extend(range(curr, curr + len(block_ids)))
         curr += len(block_ids)
         
-        # Vision
-        num_total_images = len(all_frames)
-        packed_text_ids.extend([self.start_of_image])
-        packed_text_indexes.append(curr)
-        curr += 1
+        # Vision. Match the VLA training dataloader: each view/frame is wrapped
+        # by its own vision_start / vision_end token pair.
+        for _ in all_frames:
+            packed_text_ids.extend([self.start_of_image])
+            packed_text_indexes.append(curr)
+            curr += 1
 
-        packed_vit_token_indexes.extend(range(curr, curr + self.num_image_token * num_total_images))
-        curr += self.num_image_token * num_total_images
+            packed_vit_token_indexes.extend(range(curr, curr + self.num_image_token))
+            curr += self.num_image_token
 
-        packed_text_ids.extend([self.end_of_image])
-        packed_text_indexes.append(curr)
-        curr += 1
+            packed_text_ids.extend([self.end_of_image])
+            packed_text_indexes.append(curr)
+            curr += 1
         
         # State
         packed_text_ids.extend([self.start_of_state])

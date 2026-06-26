@@ -178,6 +178,129 @@ class LiberoNoNormDataConfig(LiberoOriginDataConfig):
         return modalities
 
 
+class MetaWorldDataConfig(LiberoOriginDataConfig):
+    VIDEO_KEYS = ['video.top_view']
+    VIDEO_SOURCE_COLUMNS = {
+        'video.top_view': 'observation.images.image',
+    }
+    STATE_KEYS = ['state.eef_position', 'state.metaworld_gripper']
+    ACTION_KEYS = ['action.eef_position', 'action.gripper_position']
+
+    UNIFIED_MAPPING: Dict[str, Tuple[int, int]] = {
+        'state.eef_position':       (0, 3),
+        'state.metaworld_gripper':  (45, 46),
+        'action.eef_position':      (0, 3),
+        'action.gripper_position':  (18, 19),
+    }
+
+    state_normalization_modes = {
+        'state.eef_position':      'min_max',
+        'state.metaworld_gripper': 'min_max',
+    }
+    action_normalization_modes = {
+        'action.eef_position':     'min_max',
+        'action.gripper_position': 'min_max',
+    }
+
+    def get_feature_meta(self):
+        return {
+            'state.eef_position':       ("3-d absolute eef position (xyz)", 3),
+            'state.metaworld_gripper':  ("1-d gripper state", 1),
+            'action.eef_position':      ("3-d relative eef position (xyz)", 3),
+            'action.gripper_position':  ("1-d gripper command", 1),
+        }
+
+    def define_modalities(self) -> Dict[str, ModalityDef]:
+        modalities = {
+            'language.instruction':     ModalityDef(source_column='task_index', start=0, end=0),
+            'state.eef_position':       ModalityDef(source_column='observation.state', start=0, end=3),
+            'state.metaworld_gripper':  ModalityDef(source_column='observation.state', start=3, end=4),
+            'action.eef_position':      ModalityDef(source_column='action', start=0, end=3, absolute=False),
+            'action.gripper_position':  ModalityDef(source_column='action', start=3, end=4, absolute=False),
+        }
+        modalities = self.add_video_modality(modalities)
+        return modalities
+
+
+class RoboTwinDataConfig(LiberoOriginDataConfig):
+    """ALOHA bimanual joint-space (RoboTwin). 14-D state/action = 6 arm joints + 1 gripper per arm."""
+    VIDEO_KEYS = ['video.top_view', 'video.left_wrist_view', 'video.right_wrist_view']
+    VIDEO_SOURCE_COLUMNS = {
+        'video.top_view':         'observation.images.cam_high',
+        'video.left_wrist_view':  'observation.images.cam_left_wrist',
+        'video.right_wrist_view': 'observation.images.cam_right_wrist',
+    }
+    STATE_KEYS  = ['state.left_arm_joint_position', 'state.left_gripper_position',
+                   'state.right_arm_joint_position', 'state.right_gripper_position']
+    ACTION_KEYS = ['action.left_arm_joint_position', 'action.left_gripper_position',
+                   'action.right_arm_joint_position', 'action.right_gripper_position']
+
+    # Per docs/unified_action_space.md: right arm zone (50,57), left arm zone (57,64),
+    # grippers (18,19)=right / (19,20)=left. ALOHA has 6 arm joints (not 7), so we
+    # occupy the first 6 slots of each arm zone.
+    UNIFIED_MAPPING: Dict[str, Tuple[int, int]] = {
+        'state.left_arm_joint_position':   (57, 63),
+        'state.left_gripper_position':     (19, 20),
+        'state.right_arm_joint_position':  (50, 56),
+        'state.right_gripper_position':    (18, 19),
+        'action.left_arm_joint_position':  (57, 63),
+        'action.left_gripper_position':    (19, 20),
+        'action.right_arm_joint_position': (50, 56),
+        'action.right_gripper_position':   (18, 19),
+    }
+
+    state_normalization_modes = {
+        'state.left_arm_joint_position':  'min_max',
+        'state.left_gripper_position':    'min_max',
+        'state.right_arm_joint_position': 'min_max',
+        'state.right_gripper_position':   'min_max',
+    }
+    action_normalization_modes = {
+        'action.left_arm_joint_position':  'min_max',
+        'action.left_gripper_position':    'min_max',
+        'action.right_arm_joint_position': 'min_max',
+        'action.right_gripper_position':   'min_max',
+    }
+
+    def get_feature_meta(self):
+        return {
+            'state.left_arm_joint_position':   ("6-d left arm joint position (waist..wrist_rotate)", 6),
+            'state.left_gripper_position':     ("1-d left gripper position", 1),
+            'state.right_arm_joint_position':  ("6-d right arm joint position", 6),
+            'state.right_gripper_position':    ("1-d right gripper position", 1),
+            'action.left_arm_joint_position':  ("6-d left arm joint target", 6),
+            'action.left_gripper_position':    ("1-d left gripper target", 1),
+            'action.right_arm_joint_position': ("6-d right arm joint target", 6),
+            'action.right_gripper_position':   ("1-d right gripper target", 1),
+        }
+
+    def define_modalities(self) -> Dict[str, ModalityDef]:
+        # RoboTwin parquet 14-D layout: dims 0-5=left_arm, 6=left_gripper,
+        # 7-12=right_arm, 13=right_gripper. Action mirrors state layout (absolute targets).
+        modalities = {
+            'language.instruction':            ModalityDef(source_column='task_index',        start=0,  end=0),
+            'state.left_arm_joint_position':   ModalityDef(source_column='observation.state', start=0,  end=6),
+            'state.left_gripper_position':     ModalityDef(source_column='observation.state', start=6,  end=7),
+            'state.right_arm_joint_position':  ModalityDef(source_column='observation.state', start=7,  end=13),
+            'state.right_gripper_position':    ModalityDef(source_column='observation.state', start=13, end=14),
+            'action.left_arm_joint_position':  ModalityDef(source_column='action',            start=0,  end=6,  absolute=True),
+            'action.left_gripper_position':    ModalityDef(source_column='action',            start=6,  end=7,  absolute=True),
+            'action.right_arm_joint_position': ModalityDef(source_column='action',            start=7,  end=13, absolute=True),
+            'action.right_gripper_position':   ModalityDef(source_column='action',            start=13, end=14, absolute=True),
+        }
+        modalities = self.add_video_modality(modalities)
+        return modalities
+
+    def get_transforms(self) -> ModalityTransform:
+        transforms = [
+            StateActionToTensor(apply_to=self.STATE_KEYS),
+            StateActionTransform(apply_to=self.STATE_KEYS, normalization_modes=self.state_normalization_modes),
+            StateActionToTensor(apply_to=self.ACTION_KEYS),
+            StateActionTransform(apply_to=self.ACTION_KEYS, normalization_modes=self.action_normalization_modes),
+        ]
+        return ComposedModalityTransform(transforms=transforms)
+
+
 class RobocasaHumanDataConfig(BaseDataConfig):
     VIDEO_KEYS = ['video.left_view', 'video.right_view', 'video.wrist_view']
     VIDEO_SOURCE_COLUMNS = {
@@ -282,4 +405,6 @@ class RobocasaHumanDataConfig(BaseDataConfig):
 DATA_CONFIG_MAP = {
     "libero_nonorm": LiberoNoNormDataConfig,
     "robocasa_human": RobocasaHumanDataConfig,
+    "metaworld_nonorm": MetaWorldDataConfig,
+    "robotwin_nonorm": RoboTwinDataConfig,
 }

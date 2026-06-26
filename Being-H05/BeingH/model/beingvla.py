@@ -685,7 +685,25 @@ class BeingH(PreTrainedModel):
             num_steps = self.num_inference_timesteps
             dt = 1.0 / num_steps
             action_shape = (B, self.action_chunk_length, self.unified_action_dim)
-            actions = torch.randn(action_shape, device=device, dtype=packed_text_embedding.dtype)
+            debug_init_noise_scale = kwargs.get("_debug_init_noise_scale", None)
+            debug_init_mode = kwargs.get("_debug_init_mode", None)
+
+            def make_initial_actions():
+                actions_init = torch.randn(action_shape, device=device, dtype=packed_text_embedding.dtype)
+                if debug_init_noise_scale is not None:
+                    actions_init = actions_init * float(debug_init_noise_scale)
+                if debug_init_mode == "zero":
+                    actions_init = torch.zeros_like(actions_init)
+                elif debug_init_mode == "state":
+                    if padded_state is None:
+                        raise ValueError("_debug_init_mode='state' requires padded_state")
+                    state_init = padded_state.to(device=device, dtype=packed_text_embedding.dtype)
+                    state_init = state_init.view(B, 1, self.unified_state_dim)
+                    state_init = state_init[:, :, :self.unified_action_dim].expand(-1, self.action_chunk_length, -1)
+                    actions_init = state_init.clone()
+                return actions_init
+
+            actions = make_initial_actions()
 
             # =====================================================================
             # RTC Prefix Locking Setup
@@ -745,7 +763,7 @@ class BeingH(PreTrainedModel):
 
             for iteration in range(total_iterations):
                 # Reset actions for each iteration (start from noise)
-                actions = torch.randn(action_shape, device=device, dtype=packed_text_embedding.dtype)
+                actions = make_initial_actions()
 
                 # RTC: Re-apply prefix from prev_chunk for each iteration
                 if use_rtc:
